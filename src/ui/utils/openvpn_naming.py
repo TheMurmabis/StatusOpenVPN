@@ -113,11 +113,11 @@ def openvpn_client_lookup_names(client_name):
     name = (client_name or "").strip()
     if not name:
         return set()
-    names = {name.lower()}
-    without_note = re.sub(r"\s*\([^)]*\)\s*$", "", name).strip().lower()
-    if without_note:
-        names.add(without_note)
-    return names
+    return {
+        item.lower()
+        for item in openvpn_client_identity_variants(name)
+        if item
+    }
 
 
 def openvpn_client_name_matches_ovpn_file(client_name, filename):
