@@ -254,7 +254,7 @@ bash -c "$(curl -sL https://raw.githubusercontent.com/TheMurmabis/StatusOpenVPN/
 Чтобы сменить пароль администратора, выполните следующий скрипт: ``change_passwd.sh``. 
 
 ```bash
-sudo /root/web/scripts/change_passwd.sh
+bash /root/web/scripts/change_passwd.sh
 ```
 Скрипт автоматически сгенерирует новый пароль для администратора. Для избежания ошибок скрипт необходимо запускать из директории /root
 
