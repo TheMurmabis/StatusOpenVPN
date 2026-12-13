@@ -2,7 +2,7 @@
 
 Этот файл содержит изменения, сделанные в проекте **StatusOpenVPN** и **TelegramBot**.
 
-## [v1.6.1](https://github.com/TheMurmabis/StatusOpenVPN/releases/tag/v1.6.1) — 13.11.2026
+## [v1.6.1](https://github.com/TheMurmabis/StatusOpenVPN/releases/tag/v1.6.1) — 13.12.2026
 
 ### TelegramBot
 
