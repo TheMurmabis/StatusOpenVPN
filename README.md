@@ -28,7 +28,7 @@
 # Установка и настройка 
 
 <details>
-  <summary>Правка от 06.12.2026</summary>
+  <summary>Правка от 13.12.2026</summary>
 
 ### StatusOpenVPN
 
