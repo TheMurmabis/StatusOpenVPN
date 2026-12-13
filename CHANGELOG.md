@@ -23,7 +23,7 @@
 
 <details>
 <summary>v1.6.0 - 18.11.2026</summary>
-## [v1.6.0](https://github.com/TheMurmabis/StatusOpenVPN/releases/tag/v1.6.0) — 15.11.2026
+## [v1.6.0](https://github.com/TheMurmabis/StatusOpenVPN/releases/tag/v1.6.0) — 18.11.2026
 
 ### StatusOpenVPN
 
