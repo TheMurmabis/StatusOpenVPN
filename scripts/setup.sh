@@ -380,12 +380,15 @@ setup_telegram_bot() {
 
     read -e -p "Would you like to install the Telegram bot service? (Y/N): " -i "$default_install_bot" INSTALL_BOT
     if [[ "$INSTALL_BOT" =~ ^[Yy]$ ]]; then
-        read -rsp "Enter Telegram bot API token: " BOT_TOKEN_INPUT
+        read -rsp "Enter Telegram bot API token (leave empty to skip and configure later): " BOT_TOKEN_INPUT
         echo
         if [[ -z "$BOT_TOKEN_INPUT" ]]; then
-            echo -e "${RED}Bot token cannot be empty.${RESET}"
-            exit 1
+            echo -e "${YELLOW}Telegram bot setup skipped. You can configure it later by running the installer again.${RESET}"
+            BOT_ENABLED=0
+            save_setup_var "BOT_ENABLED" "0"
+            return
         fi
+
         echo "Creating Telegram bot service..."
         create_bot_service
 
@@ -666,8 +669,10 @@ install_flow() {
     echo -e "Admin login: ${GREEN}admin${RESET}"
     if [[ "$DATABASES_RESTORED" -eq 1 ]]; then
         echo -e "Admin password: ${GREEN}restored from backup${RESET}"
-    else
+    elif [[ -n "$ADMIN_PASS" ]]; then
         echo -e "Admin password: ${GREEN}$ADMIN_PASS${RESET}"
+    else
+        echo -e "Admin password: existing password was not changed"
     fi
     if [[ "$SETTINGS_RESTORED" -eq 1 ]]; then
         echo -e "Settings: ${GREEN}restored from backup${RESET}"
@@ -710,6 +715,10 @@ update_flow() {
         pip install -q -r requirements.txt > /dev/null
     fi
 
+    local RECOVERY_ADMIN_PASS
+    RECOVERY_ADMIN_PASS=$(PYTHONIOENCODING=utf-8 python3 -c \
+        "from src.ui.services.auth_service import add_admin; print(add_admin() or '')")
+
     if [ -f "$SERVICE_FILE" ]; then
         run_as_root sed -i -E \
             's|^(ExecStart=.*/gunicorn) .*(main:app.*)$|\1 --workers 1 --threads 4 \2|' \
@@ -721,12 +730,19 @@ update_flow() {
         create_main_service "$SECRET_KEY"
     fi
 
-    if ! grep -q 'SECRET_KEY=' "$SERVICE_FILE"; then
+    if ! grep -qE '^[[:space:]]*Environment="SECRET_KEY=[^"]+"[[:space:]]*$|^[[:space:]]*Environment=SECRET_KEY=[^[:space:]]+[[:space:]]*$' \
+        "$SERVICE_FILE"; then
         local SECRET_KEY
         SECRET_KEY=$(openssl rand -hex 32)
-        run_as_root sed -i "/^Environment=\"PATH=/a Environment=\"SECRET_KEY=$SECRET_KEY\"" "$SERVICE_FILE"
-        run_as_root systemctl daemon-reexec
-        run_as_root systemctl restart StatusOpenVPN.service
+        if grep -qE '^[[:space:]]*Environment="?SECRET_KEY=' "$SERVICE_FILE"; then
+            run_as_root sed -i -E \
+                "s|^[[:space:]]*Environment=\"?SECRET_KEY=[^\"]*\"?[[:space:]]*$|Environment=\"SECRET_KEY=$SECRET_KEY\"|" \
+                "$SERVICE_FILE"
+        elif grep -qE '^[[:space:]]*Environment="?PATH=' "$SERVICE_FILE"; then
+            run_as_root sed -i "/^[[:space:]]*Environment=\"\?PATH=/a Environment=\"SECRET_KEY=$SECRET_KEY\"" "$SERVICE_FILE"
+        else
+            run_as_root sed -i "/^[[:space:]]*\[Service\][[:space:]]*$/a Environment=\"SECRET_KEY=$SECRET_KEY\"" "$SERVICE_FILE"
+        fi
     fi
 
     [ ! -f "$LOGS_SERVICE" ] || [ ! -f "$LOGS_TIMER" ] && create_logs_units
@@ -772,6 +788,11 @@ update_flow() {
     echo "--------------------------------------------"
     echo -e "${GREEN}✅ Update completed successfully${RESET}"
     echo -e "Server is available at: \e[4;38;5;33m$SERVER_URL\e[0m"
+    if [[ -n "$RECOVERY_ADMIN_PASS" ]]; then
+        echo -e "Admin account was missing and has been restored."
+        echo -e "Admin login: ${GREEN}admin${RESET}"
+        echo -e "Admin password: ${GREEN}$RECOVERY_ADMIN_PASS${RESET}"
+    fi
     echo "--------------------------------------------"
 
     run_as_root systemctl restart StatusOpenVPN

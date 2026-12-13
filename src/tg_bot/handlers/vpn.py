@@ -31,7 +31,15 @@ from ..keyboards import (
     create_rename_confirmation_keyboard,
 )
 from ..states import VPNSetup
-from ..utils import execute_script, get_clients, cleanup_openvpn_files, get_external_ip
+from ..utils import (
+    execute_script,
+    get_clients,
+    cleanup_openvpn_files,
+    get_external_ip,
+    get_client_callback_ref,
+    resolve_client_callback_ref,
+    resolve_client_callback_ref_from_names,
+)
 from ..audit import log_action, notify_admins
 from ..client_status_service import get_client_statuses
 
@@ -340,14 +348,25 @@ async def _process_wg_selection(
 async def handle_client_selection(callback: types.CallbackQuery, state: FSMContext):
     """Обработка выбора клиента для скачивания конфига."""
     admin_ids = get_admin_ids()
-    _, vpn_type, client_name = callback.data.split("_", 2)
+    _, vpn_type, client_ref = callback.data.split("_", 2)
 
     if callback.from_user.id not in admin_ids:
         allowed_clients = get_client_names_for_user(callback.from_user.id)
-        if client_name not in allowed_clients:
+        client_name = resolve_client_callback_ref_from_names(
+            client_ref, allowed_clients
+        )
+        if not client_name:
             await callback.answer("Доступ запрещен!", show_alert=True)
             return
+    else:
+        client_name = await resolve_client_callback_ref(vpn_type, client_ref)
+        if not client_name:
+            await callback.answer(
+                "Клиент не найден. Обновите список.", show_alert=True
+            )
+            return
 
+    if callback.from_user.id not in admin_ids:
         # Проверка доступных протоколов для клиента
         protocols = get_effective_client_protocols(
             client_name, str(callback.from_user.id)
@@ -561,7 +580,15 @@ async def handle_interface_selection(callback: types.CallbackQuery, state: FSMCo
         return
 
     if callback.data.startswith("clist_"):
-        _, target_vpn_type, page_raw, target_client_name = callback.data.split("_", 3)
+        _, target_vpn_type, page_raw, client_ref = callback.data.split("_", 3)
+        target_client_name = await resolve_client_callback_ref(
+            target_vpn_type, client_ref
+        )
+        if not target_client_name:
+            await callback.answer(
+                "Клиент не найден. Обновите список.", show_alert=True
+            )
+            return
         page = int(page_raw)
         from ..client_status_service import get_client_brief
         from ..keyboards import create_client_actions_keyboard
@@ -823,7 +850,7 @@ async def _handle_back_to_interface(callback: types.CallbackQuery, state: FSMCon
     vpn_type = user_data["vpn_type"]
     selected_list_page = user_data.get("selected_list_page")
     if selected_list_page:
-        back_callback = f"clist_{vpn_type}_{selected_list_page}_{client_name}"
+        back_callback = f"clist_{vpn_type}_{selected_list_page}_{get_client_callback_ref(client_name)}"
     else:
         back_callback = (
             "back_to_client_menu"

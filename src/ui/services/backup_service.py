@@ -1,3 +1,4 @@
+import glob
 import json
 import os
 import shutil
@@ -9,10 +10,10 @@ from typing import BinaryIO
 from src.tg_bot.config import load_settings, normalize_settings_data, save_settings
 from src.tg_bot.settings_report import settings_are_equal
 from src.ui.constants import BASE_DIR, CLIENT_SH_PATH, SETTINGS_PATH
-from src.ui.utils.network_utils import get_external_ip
 
 DATABASES_DIR = os.path.join(BASE_DIR, "src", "databases")
 STATUSOPENVPN_BACKUP_DIR = "/root/StatusOpenVPN-backup"
+VPN_CLIENTS_BACKUP_DIR = "/root/antizapret"
 SETTINGS_RESTORE_PHRASE = "settings.json"
 MAX_RESTORE_ARCHIVE_BYTES = 512 * 1024 * 1024
 MAX_SETTINGS_RESTORE_BYTES = 1_000_000
@@ -104,16 +105,19 @@ def build_statusopenvpn_backup_archive(dest_path: str) -> tuple[bool, str]:
 
 
 def find_vpn_clients_backup_path() -> str | None:
-    server_ip = get_external_ip() or ""
-    paths_to_check = []
-    if server_ip and " " not in server_ip and "Ошибка" not in server_ip:
-        paths_to_check.append(f"/root/antizapret/backup-{server_ip}.tar.gz")
-    paths_to_check.append("/root/antizapret/backup.tar.gz")
+    paths_to_check = glob.glob(
+        os.path.join(VPN_CLIENTS_BACKUP_DIR, "backup-*.tar.gz")
+    )
+    paths_to_check.append(os.path.join(VPN_CLIENTS_BACKUP_DIR, "backup.tar.gz"))
 
+    existing = []
     for backup_path in paths_to_check:
-        if os.path.isfile(backup_path):
-            return backup_path
-    return None
+        try:
+            if os.path.isfile(backup_path):
+                existing.append((os.path.getmtime(backup_path), backup_path))
+        except OSError:
+            continue
+    return max(existing)[1] if existing else None
 
 
 def create_vpn_clients_backup() -> tuple[bool, str, str | None]:

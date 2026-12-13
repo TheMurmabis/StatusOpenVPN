@@ -21,7 +21,10 @@ from ..keyboards import (
     create_request_actions_keyboard,
 )
 from ..states import VPNSetup
-from ..utils import get_external_ip
+from ..utils import (
+    get_external_ip,
+    resolve_client_callback_ref_from_names,
+)
 
 router = Router()
 
@@ -291,9 +294,12 @@ async def handle_pick_client(callback: types.CallbackQuery):
     if callback.from_user.id in get_admin_ids():
         await callback.answer()
         return
-    client_name = callback.data.split("_", 2)[2]
+    client_ref = callback.data.split("_", 2)[2]
     allowed_clients = get_client_names_for_user(callback.from_user.id)
-    if client_name not in allowed_clients:
+    client_name = resolve_client_callback_ref_from_names(
+        client_ref, allowed_clients
+    )
+    if not client_name:
         await callback.answer("Доступ запрещен!", show_alert=True)
         return
     await callback.message.edit_text(

@@ -5,11 +5,12 @@ import os
 import re
 import tarfile
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from aiogram import Router, types
 from aiogram.types import FSInputFile
 from aiogram.fsm.context import FSMContext
+from tzlocal import get_localzone
 
 from ..config import (
     get_admin_ids,
@@ -25,6 +26,11 @@ from ..keyboards import (
     create_backups_menu,
     create_client_list_keyboard,
     create_client_actions_keyboard,
+    create_client_block_schedule_keyboard,
+    create_block_calendar_keyboard,
+    create_block_time_input_keyboard,
+    create_block_hour_keyboard,
+    create_block_minute_keyboard,
     create_confirmation_keyboard,
     create_back_keyboard,
     create_openvpn_menu,
@@ -43,13 +49,20 @@ from ..utils import (
     get_all_clients_unique,
     cleanup_openvpn_files,
     get_external_ip,
+    get_client_callback_ref,
+    resolve_client_callback_ref,
 )
 from ..audit import log_action, notify_admins
 from ..client_status_service import (
     get_client_statuses,
     get_client_brief,
     set_client_block,
+    get_client_scheduled_block,
+    schedule_client_block,
+    cancel_client_scheduled_block,
 )
+from src.ui.services.backup_service import find_vpn_clients_backup_path
+
 
 router = Router()
 
@@ -68,6 +81,89 @@ def _openvpn_renew_expiry_labels(clients: list[str]) -> dict[str, str]:
         else:
             labels[client_name] = f"до {expiry_label}"
     return labels
+
+
+def _scheduled_block_label(item: dict | None) -> str:
+    if not item:
+        return ""
+    local_dt = datetime.fromtimestamp(
+        item["scheduled_at_timestamp"], tz=timezone.utc
+    ).astimezone(get_localzone())
+    return local_dt.strftime("%d.%m.%Y %H:%M")
+
+
+def _client_card(vpn_type: str, client_name: str, list_page: int):
+    brief = get_client_brief(vpn_type, client_name)
+    status = brief.get("status", {})
+    stats = brief.get("stats", {})
+    scheduled = get_client_scheduled_block(vpn_type, client_name)
+    state_label = {
+        "online": "🟢 онлайн",
+        "offline": "🔴 оффлайн",
+        "blocked": "🔴🚫 заблокирован",
+    }.get(status.get("state", "offline"), "🔴 оффлайн")
+    schedule_line = ""
+    if scheduled:
+        action = "Блокировка" if vpn_type == "openvpn" else "Отключение"
+        schedule_line = f"\n🕒 {action}: <b>{_scheduled_block_label(scheduled)}</b>"
+    text = (
+        f"<b>{client_name}</b>\n"
+        f"Статус: {state_label}{schedule_line}\n\n"
+        f"<b>Краткая статистика:</b>\n"
+        f"⬇️ Сегодня: {stats.get('today_received', '—')}\n"
+        f"⬆️ Сегодня: {stats.get('today_sent', '—')}\n"
+        f"🕒 Активность: {stats.get('last_activity', '—')}"
+    )
+    keyboard = create_client_actions_keyboard(
+        vpn_type=vpn_type,
+        client_name=client_name,
+        is_blocked=bool(status.get("blocked", False)),
+        list_page=list_page,
+        has_scheduled_block=bool(scheduled),
+    )
+    return text, keyboard
+
+
+def _parse_block_schedule(value: str):
+    try:
+        local_dt = datetime.strptime(value.strip(), "%d.%m.%Y %H:%M")
+    except ValueError:
+        return None, "Используйте формат ДД.ММ.ГГГГ ЧЧ:ММ."
+    scheduled_at = local_dt.replace(tzinfo=get_localzone()).astimezone(timezone.utc)
+    now = datetime.now(timezone.utc)
+    if scheduled_at <= now + timedelta(seconds=30):
+        return None, "Дата блокировки должна быть в будущем."
+    if scheduled_at > now + timedelta(days=3650):
+        return None, "Дата не может быть позже чем через 10 лет."
+    return scheduled_at, ""
+
+
+def _parse_block_time_for_date(day_value: str, time_value: str):
+    try:
+        day = datetime.strptime(day_value, "%Y-%m-%d")
+    except ValueError:
+        return None, "Выбранная дата устарела. Откройте календарь снова."
+    return _parse_block_schedule(
+        f"{day.strftime('%d.%m.%Y')} {time_value.strip()}"
+    )
+
+
+def _calendar_month_allowed(year: int, month: int) -> bool:
+    if not 1 <= month <= 12:
+        return False
+    today = datetime.now(get_localzone()).date()
+    current = today.year * 12 + today.month
+    requested = year * 12 + month
+    return current <= requested <= current + 120
+
+
+def _calendar_prompt(client_name: str) -> str:
+    return (
+        f"<b>{client_name}</b>\n\n"
+        "Выберите дату в календаре, затем введите время. "
+        "Или сразу отправьте дату и время вручную в формате "
+        "<code>ДД.ММ.ГГГГ ЧЧ:ММ</code>."
+    )
 
 
 async def _show_openvpn_renew_clients(
@@ -477,78 +573,384 @@ async def handle_callback_query(callback: types.CallbackQuery, state: FSMContext
             return
 
         if data.startswith("clist_"):
-            _, vpn_type, page, client_name = data.split("_", 3)
+            _, vpn_type, page, client_ref = data.split("_", 3)
+            client_name = await resolve_client_callback_ref(vpn_type, client_ref)
+            if not client_name:
+                await callback.answer(
+                    "Список клиентов изменился. Откройте его снова.", show_alert=True
+                )
+                return
+            await state.clear()
             page_num = int(page)
-            brief = get_client_brief(vpn_type, client_name)
-            status = brief.get("status", {})
-            stats = brief.get("stats", {})
-            state = status.get("state", "offline")
-            state_label = {
-                "online": "🟢 онлайн",
-                "offline": "🔴 оффлайн",
-                "blocked": "🔴🚫 заблокирован",
-            }.get(state, "🔴 оффлайн")
-            text = (
-                f"<b>{client_name}</b>\n"
-                f"Статус: {state_label}\n\n"
-                f"<b>Краткая статистика:</b>\n"
-                f"⬇️ Сегодня: {stats.get('today_received', '—')}\n"
-                f"⬆️ Сегодня: {stats.get('today_sent', '—')}\n"
-                f"🕒 Активность: {stats.get('last_activity', '—')}"
-            )
-            await callback.message.edit_text(
-                text,
-                reply_markup=create_client_actions_keyboard(
-                    vpn_type=vpn_type,
-                    client_name=client_name,
-                    is_blocked=bool(status.get("blocked", False)),
-                    list_page=page_num,
-                ),
-            )
+            text, keyboard = _client_card(vpn_type, client_name, page_num)
+            await callback.message.edit_text(text, reply_markup=keyboard)
             await callback.answer()
             return
 
         if data.startswith("ctg_"):
-            _, vpn_type, page, client_name = data.split("_", 3)
+            _, vpn_type, page, client_ref = data.split("_", 3)
+            client_name = await resolve_client_callback_ref(vpn_type, client_ref)
+            if not client_name:
+                await callback.answer(
+                    "Клиент не найден. Обновите список.", show_alert=True
+                )
+                return
             page_num = int(page)
+            await state.clear()
             brief = get_client_brief(vpn_type, client_name)
             status = brief.get("status", {})
-            should_block = not bool(status.get("blocked", False))
-            ok, message = set_client_block(vpn_type, client_name, should_block)
+            if not status.get("blocked", False):
+                scheduled = get_client_scheduled_block(vpn_type, client_name)
+                action = "блокировки" if vpn_type == "openvpn" else "отключения"
+                current = (
+                    f"\nСейчас запланировано: <b>{_scheduled_block_label(scheduled)}</b>."
+                    if scheduled
+                    else ""
+                )
+                await callback.message.edit_text(
+                    f"<b>{client_name}</b>\n\nВыберите время {action}.{current}",
+                    reply_markup=create_client_block_schedule_keyboard(
+                        vpn_type, client_name, page_num, bool(scheduled)
+                    ),
+                )
+                await callback.answer()
+                return
+
+            ok, message = set_client_block(vpn_type, client_name, False)
             if not ok:
                 await callback.answer(f"❌ {message}", show_alert=True)
                 return
-            updated = get_client_brief(vpn_type, client_name)
-            updated_status = updated.get("status", {})
-            updated_stats = updated.get("stats", {})
-            state = updated_status.get("state", "offline")
-            state_label = {
-                "online": "🟢 онлайн",
-                "offline": "🔴 оффлайн",
-                "blocked": "🔴🚫 заблокирован",
-            }.get(state, "🔴 оффлайн")
-            text = (
-                f"<b>{client_name}</b>\n"
-                f"Статус: {state_label}\n\n"
-                f"<b>Краткая статистика:</b>\n"
-                f"⬇️ Сегодня: {updated_stats.get('today_received', '—')}\n"
-                f"⬆️ Сегодня: {updated_stats.get('today_sent', '—')}\n"
-                f"🕒 Активность: {updated_stats.get('last_activity', '—')}"
+            log_action(
+                "bot",
+                callback.from_user.id,
+                callback.from_user.full_name,
+                "user_unban",
+                f"{client_name} ({vpn_type})",
             )
-            await callback.message.edit_text(
-                text,
-                reply_markup=create_client_actions_keyboard(
-                    vpn_type=vpn_type,
-                    client_name=client_name,
-                    is_blocked=bool(updated_status.get("blocked", False)),
-                    list_page=page_num,
+            text, keyboard = _client_card(vpn_type, client_name, page_num)
+            await callback.message.edit_text(text, reply_markup=keyboard)
+            await callback.answer(message)
+            return
+
+        if data.startswith("bcal_"):
+            state_data = await state.get_data()
+            vpn_type = state_data.get("block_vpn_type")
+            client_name = state_data.get("block_client_name")
+            page_num = int(state_data.get("block_list_page") or 1)
+            if vpn_type not in {"openvpn", "wireguard"} or not client_name:
+                await callback.answer(
+                    "Календарь устарел. Откройте выбор времени снова.",
+                    show_alert=True,
+                )
+                return
+
+            if data == "bcal_noop":
+                await callback.answer()
+                return
+
+            if data == "bcal_back":
+                await state.clear()
+                scheduled = get_client_scheduled_block(vpn_type, client_name)
+                action = "блокировки" if vpn_type == "openvpn" else "отключения"
+                await callback.message.edit_text(
+                    f"<b>{client_name}</b>\n\nВыберите время {action}.",
+                    reply_markup=create_client_block_schedule_keyboard(
+                        vpn_type, client_name, page_num, bool(scheduled)
+                    ),
+                )
+                await callback.answer()
+                return
+
+            today = datetime.now(get_localzone()).date()
+            if data == "bcal_manual":
+                await state.update_data(block_selected_date=None)
+                await state.set_state(VPNSetup.entering_block_schedule)
+                await callback.message.edit_text(
+                    f"<b>{client_name}</b>\n\n"
+                    "Введите дату и время по часовому поясу сервера: "
+                    "<code>ДД.ММ.ГГГГ ЧЧ:ММ</code>.",
+                    reply_markup=create_block_time_input_keyboard(
+                        today.year, today.month
+                    ),
+                )
+                await callback.answer()
+                return
+
+            if data.startswith("bcal_nav_"):
+                parts = data.split("_")
+                if len(parts) != 4:
+                    await callback.answer("Некорректный месяц.", show_alert=True)
+                    return
+                try:
+                    year, month = int(parts[2]), int(parts[3])
+                except ValueError:
+                    await callback.answer("Некорректный месяц.", show_alert=True)
+                    return
+                if not _calendar_month_allowed(year, month):
+                    await callback.answer(
+                        "Можно выбрать дату в пределах ближайших 10 лет.",
+                        show_alert=True,
+                    )
+                    return
+                await state.update_data(block_selected_date=None)
+                await state.set_state(VPNSetup.entering_block_schedule)
+                await callback.message.edit_text(
+                    _calendar_prompt(client_name),
+                    reply_markup=create_block_calendar_keyboard(
+                        year, month, today
+                    ),
+                )
+                await callback.answer()
+                return
+
+            if data.startswith("bcal_day_"):
+                parts = data.split("_")
+                if len(parts) != 5:
+                    await callback.answer("Некорректная дата.", show_alert=True)
+                    return
+                try:
+                    year, month, day_number = map(int, parts[2:5])
+                    selected = datetime(year, month, day_number).date()
+                except ValueError:
+                    await callback.answer("Некорректная дата.", show_alert=True)
+                    return
+                if selected < today or selected > today + timedelta(days=3650):
+                    await callback.answer(
+                        "Эта дата недоступна.", show_alert=True
+                    )
+                    return
+                await state.update_data(block_selected_date=selected.isoformat())
+                await state.set_state(VPNSetup.entering_block_schedule)
+                await callback.message.edit_text(
+                    f"<b>{client_name}</b>\n\n"
+                    f"Выбрана дата: <b>{selected.strftime('%d.%m.%Y')}</b>.\n"
+                    "Выберите час или введите точное время вручную "
+                    "в формате <code>ЧЧ:ММ</code>.",
+                    reply_markup=create_block_hour_keyboard(year, month),
+                )
+                await callback.answer()
+                return
+
+            await callback.answer("Некорректное действие.", show_alert=True)
+            return
+
+        if data.startswith("btime_"):
+            state_data = await state.get_data()
+            vpn_type = state_data.get("block_vpn_type")
+            client_name = state_data.get("block_client_name")
+            selected_date = state_data.get("block_selected_date")
+            page_num = int(state_data.get("block_list_page") or 1)
+            if (
+                vpn_type not in {"openvpn", "wireguard"}
+                or not client_name
+                or not selected_date
+            ):
+                await callback.answer(
+                    "Выбор времени устарел. Выберите дату снова.",
+                    show_alert=True,
+                )
+                return
+            try:
+                selected_day = datetime.strptime(
+                    selected_date, "%Y-%m-%d"
+                )
+            except ValueError:
+                await callback.answer(
+                    "Некорректная дата. Выберите её снова.",
+                    show_alert=True,
+                )
+                return
+            year, month = selected_day.year, selected_day.month
+
+            if data == "btime_manual":
+                await state.set_state(VPNSetup.entering_block_schedule)
+                await callback.message.edit_text(
+                    f"<b>{client_name}</b>\n\n"
+                    f"Выбрана дата: <b>{selected_day.strftime('%d.%m.%Y')}</b>.\n"
+                    "Введите точное время: <code>ЧЧ:ММ</code>.",
+                    reply_markup=create_block_time_input_keyboard(year, month),
+                )
+                await callback.answer()
+                return
+
+            if data.startswith("btime_hours_"):
+                parts = data.split("_")
+                if len(parts) != 4:
+                    await callback.answer("Некорректный запрос.", show_alert=True)
+                    return
+                await callback.message.edit_text(
+                    f"<b>{client_name}</b>\n\n"
+                    f"Дата: <b>{selected_day.strftime('%d.%m.%Y')}</b>. "
+                    "Выберите час:",
+                    reply_markup=create_block_hour_keyboard(year, month),
+                )
+                await callback.answer()
+                return
+
+            if data.startswith("btime_hour_"):
+                try:
+                    hour = int(data.removeprefix("btime_hour_"))
+                except ValueError:
+                    hour = -1
+                if not 0 <= hour <= 23:
+                    await callback.answer("Некорректный час.", show_alert=True)
+                    return
+                await callback.message.edit_text(
+                    f"<b>{client_name}</b>\n\n"
+                    f"Дата: <b>{selected_day.strftime('%d.%m.%Y')}</b>. "
+                    f"Час: <b>{hour:02d}</b>. Выберите минуты:",
+                    reply_markup=create_block_minute_keyboard(
+                        hour, year, month
+                    ),
+                )
+                await callback.answer()
+                return
+
+            if data.startswith("btime_minute_"):
+                parts = data.split("_")
+                if len(parts) != 4:
+                    await callback.answer("Некорректное время.", show_alert=True)
+                    return
+                try:
+                    hour, minute = int(parts[2]), int(parts[3])
+                except ValueError:
+                    hour, minute = -1, -1
+                if not 0 <= hour <= 23 or minute not in {0, 15, 30, 45}:
+                    await callback.answer("Некорректное время.", show_alert=True)
+                    return
+                scheduled_at, error = _parse_block_time_for_date(
+                    selected_date, f"{hour:02d}:{minute:02d}"
+                )
+                if error:
+                    await callback.answer(f"❌ {error}", show_alert=True)
+                    return
+                ok, result_message = schedule_client_block(
+                    vpn_type,
+                    client_name,
+                    scheduled_at,
+                    str(callback.from_user.id),
+                )
+                if not ok:
+                    await callback.answer(
+                        f"❌ {result_message}", show_alert=True
+                    )
+                    return
+                log_action(
+                    "bot",
+                    callback.from_user.id,
+                    callback.from_user.full_name,
+                    "user_ban_scheduled",
+                    f"{client_name} ({vpn_type}): {scheduled_at.isoformat()}",
+                )
+                await state.clear()
+                text, keyboard = _client_card(vpn_type, client_name, page_num)
+                await callback.message.edit_text(
+                    f"✅ {result_message}\n\n{text}",
+                    reply_markup=keyboard,
+                )
+                await callback.answer()
+                return
+
+            await callback.answer("Некорректное действие.", show_alert=True)
+            return
+
+        if data.startswith("cblk_"):
+            parts = data.split("_", 4)
+            if len(parts) != 5 or parts[2] not in {"openvpn", "wireguard"}:
+                await callback.answer("Некорректный запрос.", show_alert=True)
+                return
+            _, action, vpn_type, page, client_ref = parts
+            client_name = await resolve_client_callback_ref(vpn_type, client_ref)
+            if not client_name:
+                await callback.answer(
+                    "Клиент не найден. Обновите список.", show_alert=True
+                )
+                return
+            page_num = int(page)
+            if action not in {"now", "1h", "24h", "at", "cancel"}:
+                await callback.answer("Некорректное действие.", show_alert=True)
+                return
+
+            if action == "at":
+                await state.update_data(
+                    block_vpn_type=vpn_type,
+                    block_client_name=client_name,
+                    block_list_page=page_num,
+                    block_selected_date=None,
+                )
+                await state.set_state(VPNSetup.entering_block_schedule)
+                today = datetime.now(get_localzone()).date()
+                await callback.message.edit_text(
+                    _calendar_prompt(client_name),
+                    reply_markup=create_block_calendar_keyboard(
+                        today.year,
+                        today.month,
+                        today,
+                    ),
+                )
+                await callback.answer()
+                return
+
+            await state.clear()
+            if action == "cancel":
+                cancelled = cancel_client_scheduled_block(vpn_type, client_name)
+                if cancelled:
+                    log_action(
+                        "bot",
+                        callback.from_user.id,
+                        callback.from_user.full_name,
+                        "user_ban_schedule_cancelled",
+                        f"{client_name} ({vpn_type})",
+                    )
+                text, keyboard = _client_card(vpn_type, client_name, page_num)
+                await callback.message.edit_text(text, reply_markup=keyboard)
+                await callback.answer(
+                    "Отложенная блокировка отменена."
+                    if cancelled
+                    else "Расписание уже отсутствует."
+                )
+                return
+
+            if action == "now":
+                ok, message = set_client_block(vpn_type, client_name, True)
+                scheduled_at = None
+            else:
+                hours = 1 if action == "1h" else 24
+                scheduled_at = datetime.now(timezone.utc) + timedelta(hours=hours)
+                ok, message = schedule_client_block(
+                    vpn_type,
+                    client_name,
+                    scheduled_at,
+                    str(callback.from_user.id),
+                )
+            if not ok:
+                await callback.answer(f"❌ {message}", show_alert=True)
+                return
+            log_action(
+                "bot",
+                callback.from_user.id,
+                callback.from_user.full_name,
+                "user_ban" if scheduled_at is None else "user_ban_scheduled",
+                f"{client_name} ({vpn_type})"
+                + (
+                    ""
+                    if scheduled_at is None
+                    else f": {scheduled_at.isoformat()}"
                 ),
             )
+            text, keyboard = _client_card(vpn_type, client_name, page_num)
+            await callback.message.edit_text(text, reply_markup=keyboard)
             await callback.answer(message)
             return
 
         if data.startswith("ccfg_"):
-            _, vpn_type, page, client_name = data.split("_", 3)
+            _, vpn_type, page, client_ref = data.split("_", 3)
+            client_name = await resolve_client_callback_ref(vpn_type, client_ref)
+            if not client_name:
+                await callback.answer(
+                    "Клиент не найден. Обновите список.", show_alert=True
+                )
+                return
             page_num = int(page)
             await state.update_data(
                 client_name=client_name,
@@ -560,7 +962,7 @@ async def handle_callback_query(callback: types.CallbackQuery, state: FSMContext
                     "Выберите тип конфигурации OpenVPN:",
                     reply_markup=create_openvpn_config_menu(
                         client_name,
-                        back_callback=f"clist_{vpn_type}_{page_num}_{client_name}",
+                        back_callback=f"clist_{vpn_type}_{page_num}_{get_client_callback_ref(client_name)}",
                     ),
                 )
             else:
@@ -568,7 +970,7 @@ async def handle_callback_query(callback: types.CallbackQuery, state: FSMContext
                     "Выберите тип конфигурации WireGuard:",
                     reply_markup=create_wireguard_config_menu(
                         client_name,
-                        back_callback=f"clist_{vpn_type}_{page_num}_{client_name}",
+                        back_callback=f"clist_{vpn_type}_{page_num}_{get_client_callback_ref(client_name)}",
                     ),
                 )
             await state.set_state(VPNSetup.choosing_config_type)
@@ -576,7 +978,13 @@ async def handle_callback_query(callback: types.CallbackQuery, state: FSMContext
             return
 
         if data.startswith("delete_"):
-            _, vpn_type, client_name = data.split("_", 2)
+            _, vpn_type, client_ref = data.split("_", 2)
+            client_name = await resolve_client_callback_ref(vpn_type, client_ref)
+            if not client_name:
+                await callback.answer(
+                    "Клиент не найден. Обновите список.", show_alert=True
+                )
+                return
             await callback.message.edit_text(
                 f"❓ Удалить клиента {client_name} ({vpn_type})?",
                 reply_markup=create_confirmation_keyboard(client_name, vpn_type),
@@ -604,7 +1012,14 @@ async def handle_callback_query(callback: types.CallbackQuery, state: FSMContext
             return
 
         if data.startswith("confirm_"):
-            _, vpn_type, client_name = data.split("_", 2)
+            _, vpn_type, client_ref = data.split("_", 2)
+            client_name = await resolve_client_callback_ref(vpn_type, client_ref)
+            if not client_name:
+                await callback.answer(
+                    "Клиент уже удалён или список изменился.", show_alert=True
+                )
+                await state.clear()
+                return
             option = "2" if vpn_type == "openvpn" else "5"
 
             try:
@@ -616,6 +1031,7 @@ async def handle_callback_query(callback: types.CallbackQuery, state: FSMContext
                         result["additional_deleted"] = deleted_files
 
                 if result["returncode"] == 0:
+                    cancel_client_scheduled_block(vpn_type, client_name)
                     msg = f"✅ Клиент {client_name} удален!"
                     if vpn_type == "openvpn" and result.get("additional_deleted"):
                         msg += f"\nДополнительно удалено файлов: {len(result['additional_deleted'])}"
@@ -748,6 +1164,62 @@ async def handle_callback_query(callback: types.CallbackQuery, state: FSMContext
         await callback.answer("⚠️ Произошла ошибка!")
 
 
+@router.message(VPNSetup.entering_block_schedule)
+async def handle_block_schedule_input(message: types.Message, state: FSMContext):
+    if message.from_user.id not in get_admin_ids():
+        await state.clear()
+        return
+
+    data = await state.get_data()
+    vpn_type = data.get("block_vpn_type")
+    client_name = data.get("block_client_name")
+    page_num = int(data.get("block_list_page") or 1)
+    if vpn_type not in {"openvpn", "wireguard"} or not client_name:
+        await state.clear()
+        await message.answer("❌ Не удалось определить клиента.")
+        return
+
+    selected_date = data.get("block_selected_date")
+    if selected_date:
+        scheduled_at, error = _parse_block_time_for_date(
+            selected_date, message.text or ""
+        )
+        expected_format = "<code>ЧЧ:ММ</code>"
+    else:
+        scheduled_at, error = _parse_block_schedule(message.text or "")
+        expected_format = "<code>ДД.ММ.ГГГГ ЧЧ:ММ</code>"
+    if error:
+        await message.answer(
+            f"❌ {error}\n\n"
+            f"Введите значение в формате {expected_format}."
+        )
+        return
+
+    ok, result_message = schedule_client_block(
+        vpn_type,
+        client_name,
+        scheduled_at,
+        str(message.from_user.id),
+    )
+    if not ok:
+        await message.answer(f"❌ {result_message}")
+        return
+
+    log_action(
+        "bot",
+        message.from_user.id,
+        message.from_user.full_name,
+        "user_ban_scheduled",
+        f"{client_name} ({vpn_type}): {scheduled_at.isoformat()}",
+    )
+    await state.clear()
+    text, keyboard = _client_card(vpn_type, client_name, page_num)
+    await message.answer(
+        f"✅ {result_message}\n\n{text}",
+        reply_markup=keyboard,
+    )
+
+
 @router.message(VPNSetup.entering_request_client_name)
 async def handle_request_client_name_input(message: types.Message, state: FSMContext):
     """Обработка ввода имени клиента при одобрении запроса доступа."""
@@ -797,27 +1269,20 @@ async def handle_request_client_name_input(message: types.Message, state: FSMCon
 async def _send_backup(chat_id: int) -> bool:
     """Отправить файл бэкапа пользователю."""
     bot = await _get_bot()
-    server_ip = _get_server_ip()
+    backup_path = find_vpn_clients_backup_path()
+    if not backup_path:
+        return False
 
-    paths_to_check = [
-        f"/root/antizapret/backup-{server_ip}.tar.gz",
-        "/root/antizapret/backup.tar.gz",
-    ]
-
-    for backup_path in paths_to_check:
-        try:
-            if os.path.exists(backup_path):
-                await bot.send_document(
-                    chat_id=chat_id,
-                    document=FSInputFile(backup_path),
-                    caption="📦 Бэкап клиентов",
-                )
-                return True
-        except Exception as e:
-            print(f"Ошибка отправки бэкапа ({backup_path}): {e}")
-            return False
-
-    return False
+    try:
+        await bot.send_document(
+            chat_id=chat_id,
+            document=FSInputFile(backup_path),
+            caption="📦 Бэкап клиентов",
+        )
+        return True
+    except Exception as e:
+        print(f"Ошибка отправки бэкапа ({backup_path}): {e}")
+        return False
 
 
 async def _send_settings_backup(chat_id: int) -> bool:

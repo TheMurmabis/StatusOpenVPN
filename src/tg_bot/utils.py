@@ -3,6 +3,7 @@
 import os
 import asyncio
 import datetime
+import hashlib
 
 _server_ip_cache = None
 
@@ -83,6 +84,32 @@ async def get_clients(vpn_type: str):
         ]
         return clients
     return []
+
+
+def get_client_callback_ref(client_name: str) -> str:
+    """Return a compact, stable reference suitable for Telegram callback_data."""
+    return hashlib.blake2s(
+        str(client_name).encode("utf-8"), digest_size=8
+    ).hexdigest()
+
+
+def resolve_client_callback_ref_from_names(
+    client_ref: str, clients: list[str]
+) -> str | None:
+    matches = [
+        client_name
+        for client_name in clients
+        if client_name == client_ref
+        or get_client_callback_ref(client_name) == client_ref
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+async def resolve_client_callback_ref(vpn_type: str, client_ref: str) -> str | None:
+    """Resolve a compact reference, while accepting callbacks made before 1.6.1."""
+    return resolve_client_callback_ref_from_names(
+        client_ref, await get_clients(vpn_type)
+    )
 
 
 async def get_all_clients_unique():

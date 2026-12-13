@@ -70,12 +70,13 @@ def get_random_pass(lenght=10):
 
 def add_admin():
     conn = get_db_connection()
-    passw = get_random_pass()
     count = conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[
         0
     ]
 
+    passw = None
     if count < 1:
+        passw = get_random_pass()
         add_user("admin", "admin", passw)
 
     conn.close()
@@ -86,18 +87,19 @@ def change_admin_password():
     conn = get_db_connection()
     admin_user = conn.execute("SELECT * FROM users WHERE role = 'admin'").fetchone()
 
-    if not admin_user:
-        print("Администратор не найден.")
-        conn.close()
-        return
-
     passw = get_random_pass()
     hashed_password = bcrypt.generate_password_hash(passw).decode("utf-8")
 
-    conn.execute(
-        "UPDATE users SET password = ? WHERE username = ? AND role = 'admin'",
-        (hashed_password, "admin"),
-    )
+    if admin_user:
+        conn.execute(
+            "UPDATE users SET password = ? WHERE id = ?",
+            (hashed_password, admin_user["id"]),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO users (username, role, password) VALUES (?, ?, ?)",
+            ("admin", "admin", hashed_password),
+        )
     conn.commit()
     conn.close()
 

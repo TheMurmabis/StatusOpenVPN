@@ -345,3 +345,48 @@ def scheduled_block_loop(stop_event=None, interval=15):
             time.sleep(interval)
         else:
             stop_event.wait(interval)
+
+
+def schedule_wireguard_disables_for_client(
+    client_name, peers, scheduled_at, requested_by=""
+):
+    """Replace all scheduled disables for a client in one transaction."""
+    normalized_peers = [
+        (str(item["interface"]), str(item["peer"])) for item in peers
+    ]
+    timestamp = int(scheduled_at.timestamp())
+    now = int(time.time())
+    with _connect() as conn:
+        conn.execute(
+            "DELETE FROM scheduled_wireguard_disables WHERE client_name = ?",
+            (str(client_name or ""),),
+        )
+        for interface, peer in normalized_peers:
+            conn.execute(
+                """
+                INSERT INTO scheduled_wireguard_disables
+                    (interface, peer, client_name, scheduled_at, requested_by,
+                     created_at, last_attempt_at, last_error)
+                VALUES (?, ?, ?, ?, ?, ?, NULL, '')
+                ON CONFLICT(interface, peer) DO UPDATE SET
+                    client_name = excluded.client_name,
+                    scheduled_at = excluded.scheduled_at,
+                    requested_by = excluded.requested_by,
+                    created_at = excluded.created_at,
+                    last_attempt_at = NULL,
+                    last_error = ''
+                """,
+                (
+                    interface,
+                    peer,
+                    str(client_name or ""),
+                    timestamp,
+                    str(requested_by or ""),
+                    now,
+                ),
+            )
+        conn.commit()
+    return [
+        get_scheduled_wireguard_disable(interface, peer)
+        for interface, peer in normalized_peers
+    ]

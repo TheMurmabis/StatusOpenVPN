@@ -25,7 +25,15 @@ if [[ "$confirm" =~ ^[Yy]$ ]]; then
     ADMIN_PASS=$(PYTHONPATH="$SCRIPT_DIR/.." python3 -c "from main import change_admin_password; change_admin_password()")
     NEW_KEY=$(openssl rand -hex 32)
 
-    run_as_root sed -i "s|Environment=\"SECRET_KEY=.*\"|Environment=\"SECRET_KEY=$NEW_KEY\"|" $UNIT_FILE
+    if grep -qE '^[[:space:]]*Environment="?SECRET_KEY=' "$UNIT_FILE"; then
+        run_as_root sed -i -E \
+            "s|^[[:space:]]*Environment=\"?SECRET_KEY=[^\"]*\"?[[:space:]]*$|Environment=\"SECRET_KEY=$NEW_KEY\"|" \
+            "$UNIT_FILE"
+    elif grep -qE '^[[:space:]]*Environment="?PATH=' "$UNIT_FILE"; then
+        run_as_root sed -i "/^[[:space:]]*Environment=\"\?PATH=/a Environment=\"SECRET_KEY=$NEW_KEY\"" "$UNIT_FILE"
+    else
+        run_as_root sed -i "/^[[:space:]]*\[Service\][[:space:]]*$/a Environment=\"SECRET_KEY=$NEW_KEY\"" "$UNIT_FILE"
+    fi
     run_as_root systemctl daemon-reload
     run_as_root systemctl restart $SERVICE
 

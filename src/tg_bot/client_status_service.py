@@ -40,8 +40,73 @@ def get_client_brief(vpn_type: str, client_name: str) -> dict:
 
 def set_client_block(vpn_type: str, client_name: str, should_block: bool) -> tuple[bool, str]:
     if vpn_type == "openvpn":
-        return _set_openvpn_client_block(client_name, should_block)
-    return _set_wireguard_client_block(client_name, should_block)
+        result = _set_openvpn_client_block(client_name, should_block)
+    else:
+        result = _set_wireguard_client_block(client_name, should_block)
+    # An explicit successful action supersedes a pending one, as in the web UI.
+    if result[0]:
+        cancel_client_scheduled_block(vpn_type, client_name)
+    return result
+
+
+def get_client_scheduled_block(vpn_type: str, client_name: str) -> dict | None:
+    """Return the pending client-level block/disable, if any."""
+    from src.ui.services.scheduled_block_service import (
+        get_scheduled_openvpn_block,
+        get_scheduled_wireguard_disables,
+    )
+
+    if vpn_type == "openvpn":
+        return get_scheduled_openvpn_block(client_name)
+
+    rows = [
+        item
+        for item in get_scheduled_wireguard_disables().values()
+        if item.get("client_name") == client_name
+    ]
+    if not rows:
+        return None
+    first = min(rows, key=lambda item: item["scheduled_at_timestamp"])
+    return {**first, "peer_count": len(rows)}
+
+
+def schedule_client_block(
+    vpn_type: str,
+    client_name: str,
+    scheduled_at: datetime,
+    requested_by: str = "",
+) -> tuple[bool, str]:
+    """Schedule blocking for every VPN object represented by a bot client."""
+    from src.ui.services.scheduled_block_service import (
+        schedule_openvpn_block,
+        schedule_wireguard_disables_for_client,
+    )
+
+    try:
+        if vpn_type == "openvpn":
+            schedule_openvpn_block(client_name, scheduled_at, requested_by)
+            return True, "Блокировка запланирована."
+
+        peers = _get_wireguard_client_peers(client_name)
+        if not peers:
+            return False, "Пиры клиента не найдены."
+        schedule_wireguard_disables_for_client(
+            client_name, peers, scheduled_at, requested_by
+        )
+        return True, "Отключение запланировано."
+    except Exception as exc:
+        return False, str(exc)
+
+
+def cancel_client_scheduled_block(vpn_type: str, client_name: str) -> bool:
+    from src.ui.services.scheduled_block_service import (
+        cancel_scheduled_openvpn_block,
+        cancel_scheduled_wireguard_disables_for_client,
+    )
+
+    if vpn_type == "openvpn":
+        return cancel_scheduled_openvpn_block(client_name)
+    return bool(cancel_scheduled_wireguard_disables_for_client(client_name))
 
 
 def _get_openvpn_statuses(clients: list[str]) -> dict[str, dict]:

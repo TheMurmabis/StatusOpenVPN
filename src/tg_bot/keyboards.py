@@ -1,5 +1,8 @@
 """Построители клавиатур для Telegram-бота."""
 
+import calendar
+from datetime import date
+
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .config import (
@@ -21,6 +24,7 @@ from .admin import (
     is_admin_vpn_service_notification_enabled,
     get_user_label,
 )
+from .utils import get_client_callback_ref
 
 
 def create_main_menu(server_ip: str):
@@ -392,14 +396,14 @@ def create_openvpn_config_menu(
     if openvpn_available and protocols.get("openvpn_vpn", True):
         buttons.append(
             InlineKeyboardButton(
-                text="VPN", callback_data=f"openvpn_config_vpn_{client_name}"
+                text="VPN", callback_data="openvpn_config_vpn_x"
             )
         )
     if openvpn_available and protocols.get("openvpn_antizapret", True):
         buttons.append(
             InlineKeyboardButton(
                 text="Antizapret",
-                callback_data=f"openvpn_config_antizapret_{client_name}",
+                callback_data="openvpn_config_antizapret_x",
             )
         )
     rows = []
@@ -428,21 +432,21 @@ def create_openvpn_protocol_menu(interface: str, client_name: str):
             [
                 InlineKeyboardButton(
                     text="Стандартный (auto)",
-                    callback_data=f"send_ovpn_{interface}_default_{client_name}",
+                    callback_data=f"send_ovpn_{interface}_default_x",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="TCP", callback_data=f"send_ovpn_{interface}_tcp_{client_name}"
+                    text="TCP", callback_data=f"send_ovpn_{interface}_tcp_x"
                 ),
                 InlineKeyboardButton(
-                    text="UDP", callback_data=f"send_ovpn_{interface}_udp_{client_name}"
+                    text="UDP", callback_data=f"send_ovpn_{interface}_udp_x"
                 ),
             ],
             [
                 InlineKeyboardButton(
                     text="⬅️ Назад",
-                    callback_data=f"back_to_interface_{interface}_{client_name}",
+                    callback_data=f"back_to_interface_{interface}_x",
                 ),
             ],
         ]
@@ -459,7 +463,7 @@ def create_openvpn_protocol_menu_filtered(
             [
                 InlineKeyboardButton(
                     text="Стандартный (auto)",
-                    callback_data=f"send_ovpn_{interface}_default_{client_name}",
+                    callback_data=f"send_ovpn_{interface}_default_x",
                 )
             ]
         )
@@ -467,13 +471,13 @@ def create_openvpn_protocol_menu_filtered(
     if protocols.get("openvpn_tcp", True):
         proto_row.append(
             InlineKeyboardButton(
-                text="TCP", callback_data=f"send_ovpn_{interface}_tcp_{client_name}"
+                text="TCP", callback_data=f"send_ovpn_{interface}_tcp_x"
             )
         )
     if protocols.get("openvpn_udp", True):
         proto_row.append(
             InlineKeyboardButton(
-                text="UDP", callback_data=f"send_ovpn_{interface}_udp_{client_name}"
+                text="UDP", callback_data=f"send_ovpn_{interface}_udp_x"
             )
         )
     if proto_row:
@@ -482,7 +486,7 @@ def create_openvpn_protocol_menu_filtered(
         [
             InlineKeyboardButton(
                 text="⬅️ Назад",
-                callback_data=f"back_to_interface_{interface}_{client_name}",
+                callback_data=f"back_to_interface_{interface}_x",
             )
         ]
     )
@@ -511,14 +515,14 @@ def create_wireguard_config_menu(
     if wireguard_available and protocols.get("wireguard_vpn", True):
         buttons.append(
             InlineKeyboardButton(
-                text="VPN", callback_data=f"wireguard_config_vpn_{client_name}"
+                text="VPN", callback_data="wireguard_config_vpn_x"
             )
         )
     if wireguard_available and protocols.get("wireguard_antizapret", True):
         buttons.append(
             InlineKeyboardButton(
                 text="Antizapret",
-                callback_data=f"wireguard_config_antizapret_{client_name}",
+                callback_data="wireguard_config_antizapret_x",
             )
         )
     rows = []
@@ -547,16 +551,16 @@ def create_wireguard_type_menu(interface: str, client_name: str):
             [
                 InlineKeyboardButton(
                     text="WireGuard",
-                    callback_data=f"send_wg_{interface}_wg_{client_name}",
+                    callback_data=f"send_wg_{interface}_wg_x",
                 ),
                 InlineKeyboardButton(
                     text="AmneziaWG",
-                    callback_data=f"send_wg_{interface}_am_{client_name}",
+                    callback_data=f"send_wg_{interface}_am_x",
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text="⬅️ Назад", callback_data=f"back_to_interface_{client_name}"
+                    text="⬅️ Назад", callback_data="back_to_interface_x"
                 )
             ],
         ]
@@ -572,14 +576,14 @@ def create_wireguard_type_menu_filtered(
         type_buttons.append(
             InlineKeyboardButton(
                 text="WireGuard",
-                callback_data=f"send_wg_{interface}_wg_{client_name}",
+                callback_data=f"send_wg_{interface}_wg_x",
             )
         )
     if protocols.get("wireguard_am", True):
         type_buttons.append(
             InlineKeyboardButton(
                 text="AmneziaWG",
-                callback_data=f"send_wg_{interface}_am_{client_name}",
+                callback_data=f"send_wg_{interface}_am_x",
             )
         )
     if not type_buttons:
@@ -593,7 +597,7 @@ def create_wireguard_type_menu_filtered(
             type_buttons,
             [
                 InlineKeyboardButton(
-                    text="⬅️ Назад", callback_data=f"back_to_interface_{client_name}"
+                    text="⬅️ Назад", callback_data="back_to_interface_x"
                 )
             ],
         ]
@@ -613,13 +617,13 @@ def create_client_menu(client_name: str, telegram_id: int = None):
     if openvpn_available:
         buttons.append(
             InlineKeyboardButton(
-                text="OpenVPN", callback_data=f"client_openvpn_{client_name}"
+                text="OpenVPN", callback_data=f"client_openvpn_{get_client_callback_ref(client_name)}"
             )
         )
     if wireguard_available:
         buttons.append(
             InlineKeyboardButton(
-                text="WireGuard", callback_data=f"client_wireguard_{client_name}"
+                text="WireGuard", callback_data=f"client_wireguard_{get_client_callback_ref(client_name)}"
             )
         )
     rows = []
@@ -647,16 +651,14 @@ def create_client_menu(client_name: str, telegram_id: int = None):
 def create_client_select_menu(client_names: list[str]):
     """Создать меню выбора клиента для пользователя с несколькими привязками."""
     rows = []
-    max_name_len = 64 - len("pick_client_")
     for client_name in sorted(client_names, key=lambda name: name.lower()):
-        safe_name = (client_name or "").strip()[:max_name_len]
-        if not safe_name:
+        if not (client_name or "").strip():
             continue
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=safe_name,
-                    callback_data=f"pick_client_{safe_name}",
+                    text=client_name,
+                    callback_data=f"pick_client_{get_client_callback_ref(client_name)}",
                 )
             ]
         )
@@ -1351,11 +1353,12 @@ def create_client_list_keyboard(
     end_idx = start_idx + ITEMS_PER_PAGE
 
     for client in clients[start_idx:end_idx]:
+        client_ref = get_client_callback_ref(client)
         if action == "delete":
-            callback_data = f"delete_{vpn_type}_{client}"
+            callback_data = f"delete_{vpn_type}_{client_ref}"
             text = client
         else:
-            callback_data = f"clist_{vpn_type}_{page}_{client}"
+            callback_data = f"clist_{vpn_type}_{page}_{client_ref}"
             text = f"{_status_badge((statuses or {}).get(client))} {client}"
         buttons.append([InlineKeyboardButton(text=text, callback_data=callback_data)])
 
@@ -1387,18 +1390,25 @@ def create_client_actions_keyboard(
     client_name: str,
     is_blocked: bool,
     list_page: int,
+    has_scheduled_block: bool = False,
 ):
-    block_text = "✅ Разблокировать" if is_blocked else "🚫 Заблокировать"
+    client_ref = get_client_callback_ref(client_name)
+    if is_blocked:
+        block_text = "✅ Разблокировать"
+    elif has_scheduled_block:
+        block_text = "🕒 Изменить блокировку"
+    else:
+        block_text = "🚫 Заблокировать"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
                     text=block_text,
-                    callback_data=f"ctg_{vpn_type}_{list_page}_{client_name}",
+                    callback_data=f"ctg_{vpn_type}_{list_page}_{client_ref}",
                 ),
                 InlineKeyboardButton(
                     text="📁 Конфиг файлы",
-                    callback_data=f"ccfg_{vpn_type}_{list_page}_{client_name}",
+                    callback_data=f"ccfg_{vpn_type}_{list_page}_{client_ref}",
                 ),
             ],
             [
@@ -1411,14 +1421,237 @@ def create_client_actions_keyboard(
     )
 
 
+def create_client_block_schedule_keyboard(
+    vpn_type: str,
+    client_name: str,
+    list_page: int,
+    has_scheduled_block: bool = False,
+):
+    client_ref = get_client_callback_ref(client_name)
+    prefix = f"{vpn_type}_{list_page}_{client_ref}"
+    rows = [
+        [
+            InlineKeyboardButton(
+                text="🚫 Сейчас", callback_data=f"cblk_now_{prefix}"
+            ),
+            InlineKeyboardButton(
+                text="🕐 Через час", callback_data=f"cblk_1h_{prefix}"
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text="🌙 Через сутки", callback_data=f"cblk_24h_{prefix}"
+            ),
+            InlineKeyboardButton(
+                text="📅 Дата и время", callback_data=f"cblk_at_{prefix}"
+            ),
+        ],
+    ]
+    if has_scheduled_block:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="❌ Отменить отложенную",
+                    callback_data=f"cblk_cancel_{prefix}",
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="⬅️ К клиенту",
+                callback_data=f"clist_{vpn_type}_{list_page}_{client_ref}",
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+_RU_MONTHS = (
+    "",
+    "Январь",
+    "Февраль",
+    "Март",
+    "Апрель",
+    "Май",
+    "Июнь",
+    "Июль",
+    "Август",
+    "Сентябрь",
+    "Октябрь",
+    "Ноябрь",
+    "Декабрь",
+)
+
+
+def _calendar_shift(year: int, month: int, offset: int) -> tuple[int, int]:
+    absolute = year * 12 + month - 1 + offset
+    return absolute // 12, absolute % 12 + 1
+
+
+def create_block_calendar_keyboard(
+    year: int,
+    month: int,
+    today: date,
+):
+    previous_year, previous_month = _calendar_shift(year, month, -1)
+    next_year, next_month = _calendar_shift(year, month, 1)
+    can_go_back = (previous_year, previous_month) >= (today.year, today.month)
+    rows = [
+        [
+            InlineKeyboardButton(
+                text="‹" if can_go_back else "·",
+                callback_data=(
+                    f"bcal_nav_{previous_year}_{previous_month}"
+                    if can_go_back
+                    else "bcal_noop"
+                ),
+            ),
+            InlineKeyboardButton(
+                text=f"{_RU_MONTHS[month]} {year}",
+                callback_data="bcal_noop",
+            ),
+            InlineKeyboardButton(
+                text="›",
+                callback_data=f"bcal_nav_{next_year}_{next_month}",
+            ),
+        ],
+        [
+            InlineKeyboardButton(text=label, callback_data="bcal_noop")
+            for label in ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+        ],
+    ]
+    for week in calendar.Calendar(firstweekday=0).monthdayscalendar(year, month):
+        buttons = []
+        for day_number in week:
+            if not day_number:
+                buttons.append(
+                    InlineKeyboardButton(text=" ", callback_data="bcal_noop")
+                )
+                continue
+            value = date(year, month, day_number)
+            if value < today:
+                buttons.append(
+                    InlineKeyboardButton(text="·", callback_data="bcal_noop")
+                )
+                continue
+            label = f"•{day_number}•" if value == today else str(day_number)
+            buttons.append(
+                InlineKeyboardButton(
+                    text=label,
+                    callback_data=f"bcal_day_{year}_{month}_{day_number}",
+                )
+            )
+        rows.append(buttons)
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="✍️ Ввести вручную", callback_data="bcal_manual"
+            )
+        ]
+    )
+    rows.append(
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="bcal_back")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def create_block_hour_keyboard(year: int, month: int):
+    rows = []
+    for start in range(0, 24, 4):
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"{hour:02d}",
+                    callback_data=f"btime_hour_{hour}",
+                )
+                for hour in range(start, start + 4)
+            ]
+        )
+    rows.extend(
+        [
+            [
+                InlineKeyboardButton(
+                    text="✍️ Ввести ЧЧ:ММ",
+                    callback_data="btime_manual",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📅 Другой день",
+                    callback_data=f"bcal_nav_{year}_{month}",
+                ),
+                InlineKeyboardButton(
+                    text="⬅️ Назад", callback_data="bcal_back"
+                ),
+            ],
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def create_block_minute_keyboard(hour: int, year: int, month: int):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"{hour:02d}:{minute:02d}",
+                    callback_data=f"btime_minute_{hour}_{minute}",
+                )
+                for minute in (0, 15, 30, 45)
+            ],
+            [
+                InlineKeyboardButton(
+                    text="✍️ Ввести ЧЧ:ММ",
+                    callback_data="btime_manual",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ Выбрать другой час",
+                    callback_data=f"btime_hours_{year}_{month}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📅 Другой день",
+                    callback_data=f"bcal_nav_{year}_{month}",
+                ),
+                InlineKeyboardButton(
+                    text="⬅️ Назад", callback_data="bcal_back"
+                ),
+            ],
+        ]
+    )
+
+
+def create_block_time_input_keyboard(year: int, month: int):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="📅 Другой день",
+                    callback_data=f"bcal_nav_{year}_{month}",
+                ),
+                InlineKeyboardButton(
+                    text="✍️ Полностью вручную",
+                    callback_data="bcal_manual",
+                ),
+            ],
+            [InlineKeyboardButton(text="⬅️ Назад", callback_data="bcal_back")],
+        ]
+    )
+
+
 def create_confirmation_keyboard(client_name, vpn_type):
     """Создать клавиатуру подтверждения удаления."""
+    client_ref = get_client_callback_ref(client_name)
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
                     text="✅ Подтвердить",
-                    callback_data=f"confirm_{vpn_type}_{client_name}",
+                    callback_data=f"confirm_{vpn_type}_{client_ref}",
                 ),
                 InlineKeyboardButton(text="❌ Отмена", callback_data="cancel_delete"),
             ]
